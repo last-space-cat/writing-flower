@@ -1,6 +1,5 @@
 import sys
 from recognition import recognize_handwriting
-
 from PySide6.QtWidgets import (
     QApplication,
     QMainWindow,
@@ -11,11 +10,26 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QFileDialog,
     QTextEdit
+    
 )
 
 from PySide6.QtGui import QPixmap
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer, QThread, Signal
 
+class RecognitionWorker(QThread):
+    finished = Signal(str)
+    error = Signal(str)
+
+    def __init__(self, image_path):
+        super().__init__()
+        self.image_path = image_path
+
+    def run(self):
+        try:
+            text = recognize_handwriting(self.image_path)
+            self.finished.emit(text)
+        except Exception as e:
+            self.error.emit(f"Ошибка распознавания: {e}")
 
 class MainWindow(QMainWindow):
 
@@ -37,6 +51,7 @@ class MainWindow(QMainWindow):
         )
 
         self.image_label.setMinimumSize(600, 350)
+        self.setAcceptDrops(True)
 
         self.image_label.setStyleSheet("""
             QLabel {
@@ -51,10 +66,14 @@ class MainWindow(QMainWindow):
 
         self.open_button = QPushButton("Открыть")
         self.recognize_button = QPushButton("Распознать")
+        self.save_button = QPushButton("Сохранить в файл")
+        self.copy_button = QPushButton("Копировать")
         self.clear_button = QPushButton("Очистить")
 
         button_layout.addWidget(self.open_button)
         button_layout.addWidget(self.recognize_button)
+        button_layout.addWidget(self.save_button)
+        button_layout.addWidget(self.copy_button)
         button_layout.addWidget(self.clear_button)
 
         main_layout.addLayout(button_layout)
@@ -71,11 +90,25 @@ class MainWindow(QMainWindow):
         self.open_button.clicked.connect(self.open_image)
         self.clear_button.clicked.connect(self.clear)
         self.recognize_button.clicked.connect(self.recognize)
+        self.save_button.clicked.connect(self.save_text)
+        self.copy_button.clicked.connect(self.copy_text)
 
         self.current_image = None
+        self.worker = None
+
+    def load_image(self, filename):
+        self.current_image = filename
+        pixmap = QPixmap(filename)
+
+        self.image_label.setPixmap(
+            pixmap.scaled(
+                self.image_label.size(),
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation
+            )
+        )
 
     def open_image(self):
-
         filename, _ = QFileDialog.getOpenFileName(
             self,
             "Выберите изображение",
@@ -84,27 +117,51 @@ class MainWindow(QMainWindow):
         )
 
         if filename:
+            self.load_image(filename)
 
-            self.current_image = filename
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            urls = event.mimeData().urls()
+            if urls and urls[0].toLocalFile().lower().endswith((".png", ".jpg", ".jpeg")):
+                event.acceptProposedAction()
+                return
+        event.ignore()
 
-            pixmap = QPixmap(filename)
+    def dropEvent(self, event):
+        urls = event.mimeData().urls()
+        if urls:
+            filename = urls[0].toLocalFile()
+            if filename.lower().endswith((".png", ".jpg", ".jpeg")):
+                self.load_image(filename)
 
-            self.image_label.setPixmap(
-                pixmap.scaled(
-                    self.image_label.size(),
-                    Qt.AspectRatioMode.KeepAspectRatio,
-                    Qt.TransformationMode.SmoothTransformation
-                )
-            )
+    def set_buttons_enabled(self, enabled):
+        self.open_button.setEnabled(enabled)
+        self.recognize_button.setEnabled(enabled)
+        self.save_button.setEnabled(enabled)
+        self.copy_button.setEnabled(enabled)
+        self.clear_button.setEnabled(enabled)
+        self.setAcceptDrops(enabled)
 
     def recognize(self):
-
         if self.current_image is None:
             self.output.setText("Пожалуйста, выберите изображение.")
             return
 
         self.output.setText("Изображение обрабатывается...")
-        self.output.setText(recognize_handwriting(self.current_image))
+        self.set_buttons_enabled(False)
+
+        self.worker = RecognitionWorker(self.current_image)
+        self.worker.finished.connect(self.on_recognition_finished)
+        self.worker.error.connect(self.on_recognition_error)
+        self.worker.start()
+
+    def on_recognition_finished(self, text):
+        self.output.setText(text)
+        self.set_buttons_enabled(True)
+
+    def on_recognition_error(self, error_message):
+        self.output.setText(error_message)
+        self.set_buttons_enabled(True)
 
     def clear(self):
 
@@ -115,6 +172,33 @@ class MainWindow(QMainWindow):
 
         self.output.clear()
 
+    def save_text(self):
+        text = self.output.toPlainText().strip()
+
+        if not text or text in ("Пожалуйста, выберите изображение.", "Изображение обрабатывается...", "Текст не найден"):
+            return
+
+        filename, _ = QFileDialog.getSaveFileName(
+            self,
+            "Сохранить текст",
+            "recognized_text.txt",
+            "Text Files (*.txt);;All Files (*)"
+        )
+
+        if filename:
+            with open(filename, "w", encoding="utf-8") as file:
+                file.write(text)        
+
+    def copy_text(self):
+        text = self.output.toPlainText().strip()
+
+        if not text or text in ("Пожалуйста, выберите изображение.", "Изображение обрабатывается...", "Текст не найден"):
+            return
+
+        QApplication.clipboard().setText(text)
+
+        self.copy_button.setText("Скопировано!")
+        QTimer.singleShot(1500, lambda: self.copy_button.setText("Копировать"))
 
 if __name__ == "__main__":
 
